@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <title>Biology AI Hub</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+  <script src="https://accounts.google.com/gsi/client" async defer></script>
+  <style>
+    :root { --bg:#fafafa; --card:#fff; --border:#ddd; --text:#222; --muted:#666; --accent:#0d47a1; }
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; background:var(--bg); color:var(--text); margin:0; }
+    .wrap { max-width:900px; margin:0 auto; padding:20px; }
+    .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; box-shadow:0 1px 2px rgba(0,0,0,.04); }
+    h1 { margin:0 0 8px 0; font-size:24px; }
+    .muted { color:var(--muted); font-size:14px; }
+    .disclaimer { margin:12px 0 0; line-height:1.4; }
+    #signinArea { display:flex; gap:20px; align-items:center; justify-content:space-between; margin-bottom:16px; }
+    #chat { border:1px solid var(--border); background:#fff; padding:10px; height:440px; overflow-y:auto; border-radius:8px; }
+    .message { margin:10px 0; }
+    .user { color:#1b5e20; white-space:pre-wrap; }
+    .assistant { color:var(--accent); }
+    #inputRow { display:flex; gap:8px; align-items:flex-start; margin-top:10px; }
+    textarea { flex:1; min-height:70px; padding:10px; border:1px solid var(--border); border-radius:8px; resize:vertical; }
+    button { padding:10px 12px; border:1px solid var(--border); background:#fff; border-radius:8px; cursor:pointer; }
+    button:hover { background:#f4f6fb; }
+    #topControls { display:flex; gap:8px; align-items:center; margin:10px 0; }
+    #status { font-size:13px; color:var(--muted); }
+    .toast { margin-top:6px; font-size:14px; }
+    .hr { height:1px; background:var(--border); margin:14px 0; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>Biology AI Hub</h1>
+    <div id="signinArea">
+      <div>
+        <div class="muted">Sign in with your school Google account to begin.</div>
+        <div class="disclaimer muted">
+          By continuing, you acknowledge that your <b>school email</b> and an <b>AI-generated session summary</b>
+          (not the full chat transcript)—which may include neutral safety flags when warranted—are stored for teacher
+          follow-up, instructional improvement, and grading credit. See our
+          <a href="https://sites.google.com/dtechhs.org/privacytos/privacy-policy" target="_blank" rel="noopener noreferrer">
+            Privacy Policy
+          </a>. This tool is for d.tech educational use only.
+        </div>
+      </div>
+      <div>
+        <div id="g_id_onload"
+             data-client_id="294482887266-a801ub2fml6usudbh1qvddf1f576r0jc.apps.googleusercontent.com"
+             data-callback="handleCredentialResponse"
+             data-auto_select="true"
+             data-auto_prompt="false"></div>
+        <div class="g_id_signin" data-type="standard"></div>
+      </div>
+    </div>
+
+    <div id="app" style="display:none;">
+      <div id="topControls">
+        <button id="newBtn" title="Start a new conversation in this unit">New conversation</button>
+        <button id="finishBtn" title="Save a summary and close this session">Finish session</button>
+        <span id="status"></span>
+      </div>
+
+      <div id="chat"></div>
+
+      <div id="inputRow">
+        <textarea id="msg" placeholder="Type your question or idea… (Shift+Enter for new line)"></textarea>
+        <button id="sendBtn">Send</button>
+      </div>
+
+      <div class="hr"></div>
+      <div class="muted">Note: Sessions are logged (email + short summary only, not the full chat).</div>
+      <div id="toast" class="toast"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  // ------------------ SETTINGS ------------------
+  const CLIENT_ID = "294482887266-a801ub2fml6usudbh1qvddf1f576r0jc.apps.googleusercontent.com";
+  const API_BASE  = "https://bio-chat-engine-nealaddicott.replit.app"; // your backend
+
+  // ------------------ STATE ------------------
+  let idToken = "";
+  let threadId = null;   // single-unit for now
+  let userEmail = "";
+
+  // ------------------ UI ELEMENTS ------------------
+  const appEl     = document.getElementById('app');
+  const chatEl    = document.getElementById('chat');
+  const msgEl     = document.getElementById('msg');
+  const sendBtn   = document.getElementById('sendBtn');
+  const newBtn    = document.getElementById('newBtn');
+  const finishBtn = document.getElementById('finishBtn');
+  const statusEl  = document.getElementById('status');
+  const toastEl   = document.getElementById('toast');
+
+  // ------------------ HELPERS ------------------
+  function addMsg(text, cls) {
+    const d = document.createElement('div');
+    d.className = 'message ' + cls;
+    if (cls === 'assistant') {
+      // Markdown → HTML (so **bold** renders correctly)
+      d.innerHTML = marked.parse(text || "");
+    } else {
+      d.textContent = text || "";
+    }
+    chatEl.appendChild(d);
+    chatEl.scrollTop = chatEl.scrollHeight;
+  }
+
+  function setToast(text) {
+    toastEl.textContent = text || "";
+    if (text) setTimeout(() => { toastEl.textContent=""; }, 5000);
+  }
+
+  function setStatus(text) {
+    statusEl.textContent = text || "";
+  }
+
+  function showApp() {
+    document.getElementById('signinArea').style.display = 'none';
+    appEl.style.display = 'block';
+    setStatus("Signed in" + (userEmail ? ` as ${userEmail}`:"") + ".");
+  }
+
+  // ------------------ GOOGLE SIGN-IN ------------------
+  window.handleCredentialResponse = async (res) => {
+    try {
+      idToken = res.credential;
+      // (Optional) verify once for UX feedback
+      const vr = await fetch(`${API_BASE}/verify-token`, {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body: JSON.stringify({ id_token: idToken })
+      });
+      const data = await vr.json();
+      if (!data.success) {
+        setToast("Google sign-in failed.");
+        return;
+      }
+      userEmail = data.email || "";
+      showApp();
+    } catch (e) {
+      console.error(e);
+      setToast("Network error during sign-in.");
+    }
+  };
+
+  // ------------------ CHAT ACTIONS ------------------
+  async function callChat(message, event=null) {
+    if (!idToken) { setToast("Please sign in first."); return; }
+
+    // Only show typing bubble for normal turns (not for finish_session)
+    let thinking = null;
+    const isFinish = (event === "finish_session");
+    if (!isFinish) {
+      thinking = document.createElement('div');
+      thinking.className = 'message assistant';
+      thinking.textContent = 'Assistant is typing…';
+      chatEl.appendChild(thinking);
+      chatEl.scrollTop = chatEl.scrollHeight;
+    } else {
+      setToast("Finishing session…");
+    }
+
+    try {
+      const payload = { message, thread_id: threadId };
+      if (event) payload.assistant_event = event;
+
+      const r = await fetch(`${API_BASE}/chat`, {
+        method:'POST',
+        headers:{
+          'Content-Type':'application/json',
+          'Authorization': `Bearer ${idToken}`
+        },
+        body: JSON.stringify(payload)
+      });
+
+      const out = await r.json();
+
+      // Remove typing bubble if it was shown
+      if (thinking && thinking.parentNode) chatEl.removeChild(thinking);
+
+      if (!r.ok) {
+        // If finish failed, make it clear
+        if (isFinish) setToast("⚠️ Could not finish session.");
+        addMsg(out.error || "Backend error.", 'assistant');
+        return;
+      }
+
+      if (out.thread_id) threadId = out.thread_id;
+
+      // If the session was finished, don't show an assistant message
+      if (out.session_finished) {
+        setToast(out.log_saved ? "✅ Session logged to Google Sheet." : "⚠️ Session attempted but not saved.");
+        threadId = null; // require new conversation next time
+        setStatus("Session closed. Start a new conversation when you’re ready.");
+        return;
+      }
+
+      // Render assistant text (will support **bold** via marked)
+      if (out.reply && out.reply.trim().length > 0) {
+        addMsg(out.reply, 'assistant');
+      }
+
+    } catch (e) {
+      console.error(e);
+      if (thinking && thinking.parentNode) chatEl.removeChild(thinking);
+      addMsg("Network error.", 'assistant');
+    }
+  }
+
+  // ------------------ WIRE UI ------------------
+  sendBtn.addEventListener('click', async () => {
+    const text = (msgEl.value || "").trim();
+    if (!text) return;
+    addMsg("You: " + text, 'user');
+    msgEl.value = "";
+    await callChat(text, null);
+  });
+
+  msgEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      sendBtn.click();
+    }
+  });
+
+  newBtn.addEventListener('click', () => {
+    threadId = null;
+    chatEl.innerHTML = "";
+    msgEl.value = "";
+    setToast("Started a new conversation.");
+    setStatus("");
+  });
+
+  finishBtn.addEventListener('click', async () => {
+    // No user message; just request a finish
+    await callChat("", "finish_session");
+  });
+</script>
+</body>
+</html>
